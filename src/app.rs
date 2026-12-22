@@ -2717,6 +2717,11 @@ impl App {
     pub fn test_config(&self) -> &Config {
         &self.config
     }
+    /// Bildschirmposition der Mitte einer Terminalzelle (Spalte, sichtbare Zeile).
+    pub fn test_cell_center(&self, col: usize, row: usize) -> Option<egui::Pos2> {
+        let (origin, w, h) = self.sessions.last()?.view.geometry?;
+        Some(origin + Vec2::new((col as f32 + 0.5) * w, (row as f32 + 0.5) * h))
+    }
     pub fn test_selection(&self) -> Option<String> {
         self.sessions.last().and_then(|s| s.shared.selection_text())
     }

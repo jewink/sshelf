@@ -583,6 +583,18 @@ fn paint_cell_graphic(painter: &egui::Painter, cell: Rect, c: char, color: Color
 
 // --- Widget ------------------------------------------------------------------------------
 
+/// Höchster Abstand zwischen zwei Klicks, die als Doppelklick zählen (wie die üblichen
+/// Desktop-Voreinstellungen).
+const DOUBLE_CLICK_SECS: f64 = 0.4;
+
+/// Zählt Klicks: 1 = Zeichen, 2 = Wort, 3 = Zeile. Ein weiterer Klick beginnt wieder bei 1.
+fn next_click_count(last: Option<(f64, (usize, usize), u8)>, now: f64, cell: (usize, usize)) -> u8 {
+    match last {
+        Some((time, last_cell, count)) if last_cell == cell && now - time <= DOUBLE_CLICK_SECS && count < 3 => count + 1,
+        _ => 1,
+    }
+}
+
 /// Wie viele Zeilen beim Markieren über den Rand hinaus gescrollt werden (positiv: nach oben in
 /// den Verlauf). `rest` sammelt Bruchteile über die Frames.
 fn autoscroll_lines(rest: &mut f32, pointer_y: f32, rect: Rect, cell_h: f32, dt: f32) -> i32 {
@@ -631,6 +643,11 @@ pub fn layout_run(text: &str, font: &FontId, color: Color32, italic: bool, lette
 #[derive(Default)]
 pub struct ViewState {
     scroll_rest: f32,
+    /// Letzter Klick zum Zählen von Doppel- und Dreifachklicks: Zeit, Zelle, Anzahl.
+    last_click: Option<(f64, (usize, usize), u8)>,
+    /// Ursprung und Zellgröße der letzten Darstellung, für Tests.
+    #[cfg(test)]
+    pub geometry: Option<(Pos2, f32, f32)>,
     /// Bruchteil einer Zeile beim automatischen Scrollen während einer Markierung.
     autoscroll_rest: f32,
     selecting: bool,
@@ -968,15 +985,11 @@ pub fn show(
             let primary_pressed = ui.input(|i| i.pointer.primary_pressed());
             if response.contains_pointer() && primary_pressed {
                 response.request_focus();
-                let clicks = ui.input(|i| {
-                    if i.pointer.button_triple_clicked(egui::PointerButton::Primary) {
-                        3
-                    } else if i.pointer.button_double_clicked(egui::PointerButton::Primary) {
-                        2
-                    } else {
-                        1
-                    }
-                });
+                // egui meldet Doppelklicks erst beim Loslassen; die Markierung beginnt aber beim
+                // Drücken. Darum selbst zählen: wiederholter Klick auf dieselbe Zelle.
+                let now = ui.input(|i| i.time);
+                let clicks = next_click_count(view.last_click, now, (col, row));
+                view.last_click = Some((now, (col, row), clicks));
                 let ty = match clicks {
                     3 => SelectionType::Lines,
                     2 => SelectionType::Semantic,
@@ -1020,6 +1033,10 @@ pub fn show(
     // Ursprung auf eine Pixelkante legen; da die Zellen ganze Pixel breit sind, liegen dann alle
     // Zeichen auf Pixelkanten.
     let origin = Pos2::new((rect.min.x * ppp).round() / ppp, (rect.min.y * ppp).round() / ppp);
+    #[cfg(test)]
+    {
+        view.geometry = Some((origin, cell_w, cell_h));
+    }
     let cell_x = |col: usize| origin.x + col as f32 * cell_w;
     let cell_y = |row: i32| origin.y + row as f32 * cell_h;
 
@@ -1460,6 +1477,17 @@ mod tests {
             down += autoscroll_lines(&mut rest, 520.0, rect, 17.0, 1.0 / 60.0);
         }
         assert!(down < 0, "unter dem Rand zurück nach unten");
+    }
+
+    #[test]
+    fn click_counting_for_word_and_line_selection() {
+        let cell = (5, 2);
+        assert_eq!(next_click_count(None, 1.0, cell), 1);
+        assert_eq!(next_click_count(Some((1.0, cell, 1)), 1.2, cell), 2, "Doppelklick");
+        assert_eq!(next_click_count(Some((1.2, cell, 2)), 1.4, cell), 3, "Dreifachklick");
+        assert_eq!(next_click_count(Some((1.4, cell, 3)), 1.5, cell), 1, "danach von vorn");
+        assert_eq!(next_click_count(Some((1.0, cell, 1)), 1.6, cell), 1, "zu langsam");
+        assert_eq!(next_click_count(Some((1.0, cell, 1)), 1.1, (6, 2)), 1, "andere Zelle");
     }
 
     #[test]

@@ -513,10 +513,25 @@ fn gui<'a>(db: &Path, dark: bool) -> Gui<'a> {
     window(app, dark)
 }
 
+/// Wie [`gui`], aber mit einem Schritt pro Bild bei 60 Bildern pro Sekunde.
+fn gui_realtime<'a>(db: &Path) -> Gui<'a> {
+    let config_path = db.with_file_name("config.ini");
+    let config = Config::load(&config_path).unwrap();
+    let start = App::open_start_db(db.to_owned(), Source::Cli);
+    window_with_step(App::new(start, config_path, config, Source::Cli).unwrap(), true, 1.0 / 60.0)
+}
+
 /// Öffnet ein Fenster für eine bestehende App, wie nach dem Klick auf das Statusleisten-Symbol.
 fn window<'a>(app: App, dark: bool) -> Gui<'a> {
+    window_with_step(app, dark, 0.25)
+}
+
+/// Wie [`window`], aber mit wählbarer Zeit pro Schritt. Klickfolgen brauchen eine realistische
+/// Bildrate; der Standard von 0,25 s ist für Doppelklicks zu grob.
+fn window_with_step<'a>(app: App, dark: bool, step_dt: f32) -> Gui<'a> {
     let mut attached = false;
     Harness::builder()
+        .with_step_dt(step_dt)
         .with_size(egui::vec2(1180.0, 760.0))
         .with_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light })
         .with_accessibility_check(false)
@@ -1342,6 +1357,64 @@ fn keys_and_known_hosts_share_one_entry() {
     h.get_by_label_contains("Hostschlüssel, denen du");
     click(&mut h, "Schlüssel");
     h.get_by_label("Importieren…");
+    drop(h);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Klickt an einer Stelle `n`-mal schnell hintereinander, wie ein Mensch beim Doppelklick.
+fn multi_click(h: &mut Gui<'_>, pos: egui::Pos2, n: usize) {
+    h.hover_at(pos);
+    h.step();
+    // Wie ein Mensch: drücken, ein paar Bilder halten, loslassen, kurze Pause (bei 60 Bildern/s
+    // liegen die Klicks so etwa 0,1 s auseinander).
+    for _ in 0..n {
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
+            h.step();
+            h.step();
+            h.step();
+        }
+    }
+    settle(h);
+}
+
+#[test]
+fn double_click_selects_word_and_triple_click_the_line() {
+    let sshd = Sshd::start();
+    let dir = temp_dir("dblclick");
+    let mut h = gui_realtime(&dir.join("sshelf.db"));
+    settle(&mut h);
+    fill(&mut h, 0, "master-passwort");
+    fill(&mut h, 1, "master-passwort");
+    click(&mut h, "Tresor anlegen");
+    add_sshd_connection(&mut h, &sshd);
+    type_line(&mut h, "clear; echo 'alpha beta-gamma /home/jens/datei.txt delta'");
+    wait_for_text(&mut h, "alpha beta-gamma");
+    settle(&mut h);
+
+    // Zeile und Spalte der Ausgabe suchen (nicht der Befehlszeile, die ebenfalls „alpha“ enthält).
+    let screen = app(&h).test_screen();
+    let (row, line) = screen.lines().enumerate().find(|(_, l)| l.starts_with("alpha")).expect("Ausgabezeile");
+    let col_of = |word: &str| line.find(word).unwrap() + 2;
+    let at = |col: usize| app(&h).test_cell_center(col, row).unwrap();
+    let (beta, home, delta) = (at(col_of("beta")), at(col_of("/home")), at(col_of("delta")));
+
+    let pos = beta;
+    multi_click(&mut h, pos, 2);
+    assert_eq!(app(&h).test_selection().as_deref(), Some("beta-gamma"), "Doppelklick markiert das Wort");
+
+    let pos = home;
+    multi_click(&mut h, pos, 2);
+    assert_eq!(app(&h).test_selection().as_deref(), Some("/home/jens/datei.txt"), "Pfade als ein Wort");
+
+    let pos = delta;
+    multi_click(&mut h, pos, 3);
+    let line_sel = app(&h).test_selection().unwrap_or_default();
+    assert_eq!(line_sel.trim_end(), "alpha beta-gamma /home/jens/datei.txt delta", "Dreifachklick markiert die Zeile");
+
+    // Ein einzelner Klick hebt die Markierung wieder auf.
+    multi_click(&mut h, pos, 1);
+    assert!(app(&h).test_selection().unwrap_or_default().len() <= 1);
     drop(h);
     let _ = std::fs::remove_dir_all(&dir);
 }
